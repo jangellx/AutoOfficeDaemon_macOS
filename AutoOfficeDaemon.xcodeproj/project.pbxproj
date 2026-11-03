@@ -3,10 +3,11 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 54;
+	objectVersion = 60;
 	objects = {
 
 /* Begin PBXBuildFile section */
+		56A7066C2FF2D4DD00E60E55 /* HAPSwift in Frameworks */ = {isa = PBXBuildFile; productRef = 56A7066B2FF2D4DD00E60E55 /* HAPSwift */; };
 		56E0A2872FACE51E006A77F9 /* joeangell.AutoOfficeDaemon.agent.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = 56E0A2842FACDA15006A77F9 /* joeangell.AutoOfficeDaemon.agent.plist */; };
 		AA7EFF1C25B3492100F78037 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA7EFF1B25B3492100F78037 /* AppDelegate.swift */; };
 		AA7EFF1E25B3492100F78037 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA7EFF1D25B3492100F78037 /* ContentView.swift */; };
@@ -72,6 +73,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				56A7066C2FF2D4DD00E60E55 /* HAPSwift in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -182,6 +184,7 @@
 			);
 			name = AutoOfficeDaemon;
 			packageProductDependencies = (
+				56A7066B2FF2D4DD00E60E55 /* HAPSwift */,
 			);
 			productName = AutoOfficeDaemon;
 			productReference = AA7EFF1825B3492100F78037 /* AutoOfficeDaemon.app */;
@@ -256,6 +259,7 @@
 			);
 			mainGroup = AA7EFF0F25B3492100F78037;
 			packageReferences = (
+				56A7066A2FF2D4DD00E60E55 /* XCLocalSwiftPackageReference "hap-swift" */,
 			);
 			productRefGroup = AA7EFF1925B3492100F78037 /* Products */;
 			projectDirPath = "";
@@ -642,6 +646,20 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		56A7066A2FF2D4DD00E60E55 /* XCLocalSwiftPackageReference "hap-swift" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "hap-swift";
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		56A7066B2FF2D4DD00E60E55 /* HAPSwift */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HAPSwift;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = AA7EFF1025B3492100F78037 /* Project object */;
 }

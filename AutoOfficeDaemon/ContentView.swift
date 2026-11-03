@@ -6,10 +6,14 @@
 //
 
 import SwiftUI
+import CoreImage
 
 struct ContentView: View {
 	@ObservedObject var aodStore = AODStore.shared
-	
+	@State private var showingSetupQRCode              = false
+	@State private var showingResetPairingConfirmation = false
+	@State private var showingFullResetConfirmation    = false
+
 	var body: some View {
 		VStack {
 			VStack {
@@ -30,7 +34,7 @@ struct ContentView: View {
 				}
 				.frame( height: 80 )
 				.padding(0)
-				
+
 				HStack {
 					Spacer()
 					Text( "Enable" )
@@ -42,48 +46,94 @@ struct ContentView: View {
 						.frame( height: 40 )
 					Spacer()
 				}
-				
-				
-				// Connections
+
+
+				// HomeKit
 				HStack {
-					Text( "Connections" )
+					Text( "HomeKit" )
 						.font( .headline )
 					Spacer()
 				}
-				
+
 				VStack {
 					HStack {
-						Text( "Listening port" )
+						Text( "Setup Code" )
 							.frame( width: 100, alignment: .trailing )
-						
-						TextField( "8182", value: $aodStore.listenPort, formatter: NumberFormatter() )
-							.frame( width: 60 )
+						Button(action: { showingSetupQRCode = true }) {
+							Text( aodStore.hapSetupCode )
+								.font( .system(.body, design: .monospaced) )
+								.bold()
+								.underline()
+						}
+						.buttonStyle(.plain)
+						.help( "Tap to show QR code for HomeKit pairing" )
+						.sheet(isPresented: $showingSetupQRCode) {
+							SetupQRCodeSheet(setupCode: aodStore.hapSetupCode, setupID: aodStore.hapSetupID)
+						}
+						Button(action: {
+							NSPasteboard.general.clearContents()
+							NSPasteboard.general.setString(aodStore.hapSetupCode, forType: .string)
+						}) {
+							Image(systemName: "doc.on.clipboard")
+						}
+						.buttonStyle(.plain)
+						.help("Copy setup code to clipboard")
 						Spacer()
 					}
-					
+
 					HStack {
-						Text( "Report status to" )
+						Text( "Status" )
 							.frame( width: 100, alignment: .trailing )
-						TextField( "192.168.1.231", text: $aodStore.reportToAddress )
-							.frame( width: 200 )
-						Text( "on port" )
-						TextField( "51931", value: $aodStore.reportToPort, formatter: NumberFormatter() )
-							.frame( width: 60 )
+						Text( aodStore.hapIsPaired ? "● Paired" : "● Not Paired" )
+							.font( .caption )
+							.foregroundColor( aodStore.hapIsPaired ? .green : .secondary )
+						Button( "Reset Pairing" ) {
+							showingResetPairingConfirmation = true
+						}
+						.font( .caption )
+						.help( "Clears stored pairings and re-advertises as available. Use if iOS shows the device as already paired." )
+						.confirmationDialog(
+							"Reset HomeKit Pairing?",
+							isPresented: $showingResetPairingConfirmation,
+							titleVisibility: .visible
+						) {
+							Button( "Reset Pairing", role: .destructive ) { aodStore.resetHAPPairing() }
+							Button( "Cancel", role: .cancel ) {}
+						} message: {
+							Text( "Clears stored pairings and restarts the server. iOS will need to re-pair using the setup code above." )
+						}
+						Button( "Full Reset" ) {
+							showingFullResetConfirmation = true
+						}
+						.font( .caption )
+						.help( "Generates a new device ID, identity, and setup code. Use when iOS has blacklisted this device after repeated failures." )
+						.confirmationDialog(
+							"Full HomeKit Reset?",
+							isPresented: $showingFullResetConfirmation,
+							titleVisibility: .visible
+						) {
+							Button( "Full Reset", role: .destructive ) { aodStore.fullResetHAP() }
+							Button( "Cancel", role: .cancel ) {}
+						} message: {
+							Text( "Generates a new device ID, identity, and setup code. Also reset the iOS Home app's HomeKit state before re-pairing." )
+						}
 						Spacer()
 					}
-					
-					HStack {
-						Text( "Accessory ID" )
-							.frame( width: 100, alignment: .trailing )
-						
-						TextField( "Macintosh", text: $aodStore.reportAccessoryName )
-							.frame( width: 200 )
-						Spacer()
+
+					if !aodStore.hapIsPaired {
+						HStack {
+							Spacer()
+								.frame( width: 104 )
+							Text( "Open Home app → Add Accessory → enter the code above" )
+								.font( .caption )
+								.foregroundColor( .secondary )
+							Spacer()
+						}
 					}
 				}
 				.padding( .leading, 10 )
-				
-				
+
+
 				// Options
 				Spacer()
 					.frame( height: 20 )
@@ -92,12 +142,12 @@ struct ContentView: View {
 						.font( .headline )
 					Spacer()
 				}
-				
+
 				VStack( alignment: .leading ) {
 					HStack {
 						Spacer()
 							.frame( width: 100 )
-						
+
 						VStack( alignment: .leading ) {
 							HStack {
 								Toggle( "Wait", isOn: $aodStore.waitBeforeReportingSleep )
@@ -107,30 +157,30 @@ struct ContentView: View {
 								Text( "seconds before reporting display sleep" )
 								Spacer()
 							}
-							
+
 							Toggle( "Respond to Sleep Requests", isOn: $aodStore.respondToSleepRequest )
-								.help( "When true, sleep requests received by remote clients will cause this machine's display to sleep." )
-							
+								.help( "When true, sleep commands from HomeKit will sleep this machine's display." )
+
 							Toggle( "Respond to Wake Requests",  isOn: $aodStore.respondToWakeRequest  )
-								.help( "When true, sleep requests received by remote clients will cause this machine's display to wake." )
-							
+								.help( "When true, wake commands from HomeKit will wake this machine's display." )
+
 							Toggle( "Act only when plugged in", isOn: $aodStore.onlyActWhenPluggedIn )
-								.help( "When true, sleep and wake requests are only acted on when the device is plugged into an external power source.  Only applies when the an internal battery is available" )
+								.help( "When true, sleep and wake commands are only acted on when the device is plugged in. Only applies when an internal battery is available." )
 								.disabled( !aodStore.hasInternalBattery )
-							
+
 							HStack {
 								Spacer()
 									.frame( width: 30 )
 								Text( aodStore.isPluggedIn ? "● Plugged in" : "● Not plugged in" )
-								.font( .caption )
-								.foregroundColor( aodStore.isPluggedIn ? .green : .secondary )
+									.font( .caption )
+									.foregroundColor( aodStore.isPluggedIn ? .green : .secondary )
 							}
 						}
 					}
 				}
 				.padding( .leading, 10 )
-				
-				
+
+
 				// Utilities
 				Spacer()
 					.frame( height: 20 )
@@ -156,7 +206,7 @@ struct ContentView: View {
 					Spacer()
 				}
 				.padding( .bottom, 6 )
-				
+
 				Divider()
 					.padding( .horizontal, 40 )
 
@@ -195,7 +245,7 @@ struct ContentView: View {
 				}
 
 				if aodStore.recentLog.isEmpty {
-					Text( "No errors logged yet" )
+					Text( "No log entries yet" )
 						.font( .caption )
 						.foregroundColor( .secondary )
 				} else {
@@ -225,7 +275,7 @@ struct ContentView: View {
 			.padding( .leading,  20 )
 			.padding( .trailing, 20 )
 			.onAppear { aodStore.checkLaunchAgentStatus() }
-			
+
 			VStack {
 				ZStack( alignment: .top ) {
 					Rectangle()
@@ -246,6 +296,80 @@ struct ContentView: View {
 			}
 			.padding( 0 )
 		}
+	}
+}
+
+
+// MARK: - HomeKit QR Code Sheet
+
+private struct SetupQRCodeSheet: View {
+	let setupCode: String
+	let setupID: String
+	@Environment(\.dismiss) private var dismiss
+
+	// Generates the X-HM:// URI that the Home app can scan to auto-fill the setup code.
+	// Payload layout (36 bits, base36-encoded to 9 chars):
+	//   bits 34-31: category (2 = Bridge)
+	//   bits 30-27: flags (0x04 = HAP over IP)
+	//   bits 26-0:  setup code integer
+	private var hapURL: String {
+		let digits = setupCode.replacingOccurrences(of: "-", with: "")
+		guard let code = UInt64(digits) else { return "" }
+		let payload = (UInt64(2) << 31) | (UInt64(4) << 27) | code
+		let chars = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+		var base36 = ""
+		var n = payload
+		while n > 0 { base36 = String(chars[Int(n % 36)]) + base36; n /= 36 }
+		while base36.count < 9 { base36 = "0" + base36 }
+		return "X-HM://\(base36)\(setupID)"
+	}
+
+	private var qrImage: NSImage? {
+		guard let data = hapURL.data(using: .ascii) else { return nil }
+		let ctx = CIContext()
+		guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+		filter.setValue(data,  forKey: "inputMessage")
+		filter.setValue("M",   forKey: "inputCorrectionLevel")
+		guard let output = filter.outputImage else { return nil }
+		let scale = CGFloat(220) / output.extent.width
+		let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+		guard let cg = ctx.createCGImage(scaled, from: scaled.extent) else { return nil }
+		return NSImage(cgImage: cg, size: CGSize(width: 220, height: 220))
+	}
+
+	var body: some View {
+		VStack(spacing: 16) {
+			Text("Pair with HomeKit")
+				.font(.headline)
+			Text("Open the Home app, tap  +  → Add Accessory, then scan this code.")
+				.font(.caption)
+				.foregroundColor(.secondary)
+				.multilineTextAlignment(.center)
+
+			if let image = qrImage {
+				Image(nsImage: image)
+					.interpolation(.none)
+					.resizable()
+					.frame(width: 220, height: 220)
+					.padding(12)
+					.background(Color.white)
+					.cornerRadius(10)
+			}
+
+			Text(setupCode)
+				.font(.system(.title2, design: .monospaced))
+				.bold()
+				.textSelection(.enabled)
+
+			Text("Or enter the code above manually in the Home app.")
+				.font(.caption)
+				.foregroundColor(.secondary)
+
+			Button("Done") { dismiss() }
+				.keyboardShortcut(.defaultAction)
+		}
+		.padding(30)
+		.frame(width: 320)
 	}
 }
 

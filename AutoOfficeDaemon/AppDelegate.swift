@@ -32,20 +32,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 			button.image = NSImage(named: "AOD-StatusBar-Idle")
 			button.action = #selector(TogglePopover(_:))
 
-			// Watch for server state changes and update the status icon.
-			// Task inherits @MainActor isolation from the enclosing context.
+			// Watch HAP pairing state to update the status icon
 			Task { [weak self] in
 				guard let self else { return }
-				for await isListening in self.aodStore.$isServerListening.values {
-					self.UpdateStatusIcon( isListening: isListening )
-				}
-			}
-
-			// Watch for inbound request changes to update the tooltip.
-			Task { [weak self] in
-				guard let self else { return }
-				for await _ in self.aodStore.$lastInboundRequest.values {
-					self.updateTooltip()
+				for await isPaired in self.aodStore.$hapIsPaired.values {
+					self.updateStatusIcon( isPaired: isPaired )
 				}
 			}
 		}
@@ -57,24 +48,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 		// Hold a background activity assertion so macOS does not automatically terminate this process when idle
 		backgroundActivity = ProcessInfo.processInfo.beginActivity(
 			options: .userInitiatedAllowingIdleSystemSleep,
-			reason: "AutoOfficeDaemon must run continuously to monitor display state and serve HTTP requests"
+			reason: "AutoOfficeDaemon must run continuously to monitor display state and serve HomeKit requests"
 		)
 
-		// Try to start the server
+		// Start the HAP server
 		aodStore.didAppFinishLaunching = true
-		aodStore.StartHTTPServer( restartIfRunning: false )
-
-		// Report current display sleep state
-		aodStore.reportSleepState()
+		if aodStore.enabled {
+			aodStore.startHAPServer()
+		}
 	}
 
-	// Update the status icon based on the listening and enabled state.
-	func UpdateStatusIcon( isListening : Bool ) {
+	// Update the status icon based on pairing state and enabled state.
+	func updateStatusIcon( isPaired: Bool ) {
 		if let button = self.statusBarItem.button {
 			if !aodStore.enabled {
 				button.image = NSImage( named: "AOD-StatusBar-Idle" )
 			} else {
-				button.image = NSImage( named: isListening ? "AOD-StatusBar-Connected" : "AOD-StatusBar-NotConnected" )
+				button.image = NSImage( named: isPaired ? "AOD-StatusBar-Connected" : "AOD-StatusBar-NotConnected" )
 			}
 		}
 		updateTooltip()
@@ -85,15 +75,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 		var lines = ["AutoOfficeDaemon"]
 		if !aodStore.enabled {
 			lines.append( "Disabled" )
-		} else if aodStore.isServerListening {
-			lines.append( "Listening on port \(aodStore.listenPort)" )
+		} else if aodStore.hapIsPaired {
+			lines.append( "Paired with HomeKit" )
 		} else {
-			lines.append( "Not connected (port \(aodStore.listenPort))" )
-		}
-		if let req = aodStore.lastInboundRequest {
-			let formatter = DateFormatter()
-			formatter.timeStyle = .medium
-			lines.append( "Last request: \(req.path) at \(formatter.string(from: req.date))" )
+			lines.append( "Not paired — setup code: \(aodStore.hapSetupCode)" )
 		}
 		button.toolTip = lines.joined(separator: "\n")
 	}
@@ -137,19 +122,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 	}
 
 	func applicationWillTerminate(_ aNotification: Notification) {
-		aodStore.StopHTTPServer()
+		aodStore.stopHAPServer()
 		popover = nil
 	}
 
-	// This common function is used to handle if the display is currently asleep or awake,
-	//  storing the state in isAwake.
+	// Handle display sleep/wake events and forward the new state to the store.
 	@objc func sleepListener(_ aNotification: NSNotification) {
 		if aNotification.name == NSWorkspace.screensDidSleepNotification {
-			print("Display slept; arming timer to send message to remote")
+			print("Display slept; updating HomeKit state")
 			aodStore.sleepStateChanged( isNowAwake: false )
 
 		} else if aNotification.name == NSWorkspace.screensDidWakeNotification {
-			print("Display woke; stopping timer and sending message to remote")
+			print("Display woke; updating HomeKit state")
 			aodStore.sleepStateChanged( isNowAwake: true )
 
 		} else {

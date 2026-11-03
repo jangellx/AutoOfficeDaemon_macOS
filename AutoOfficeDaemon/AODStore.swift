@@ -6,10 +6,29 @@
 //
 
 import Foundation
-import Network
 import SwiftUI
 import IOKit.ps
 import IOKit.pwr_mgt
+import Logging
+import HAPSwift
+import HAPApple
+
+// Captures all swift-log output (including debug/trace) and prints to the console.
+// Bootstrapped before any HAP loggers are created so we see the full pairing exchange.
+private struct FullDebugLogHandler: LogHandler {
+	let label: String
+	var metadata: Logger.Metadata = [:]
+	var logLevel: Logger.Level = .trace
+
+	subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+		get { metadata[key] }
+		set { metadata[key] = newValue }
+	}
+
+	func log(event: LogEvent) {
+		print("[\(event.level)] \(label): \(event.message)")
+	}
+}
 
 
 struct LogEntry: Identifiable {
@@ -19,114 +38,137 @@ struct LogEntry: Identifiable {
 	let isError : Bool
 }
 
-struct InboundRequest {
-	let path : String
-	let date : Date
+// MARK: - Persistent pairing store
+
+// Conforms to PairingStore (from HAPCrypto) and persists pairings as a JSON file
+// so paired controllers survive app restarts without requiring re-pairing.
+private actor FilePairingStore: PairingStore {
+	private let fileURL  : URL
+	private var pairings : [String: Data]
+	private let onChange : @Sendable () -> Void
+
+	init(fileURL: URL, onChange: @Sendable @escaping () -> Void) {
+		self.fileURL  = fileURL
+		self.onChange = onChange
+		// Load existing pairings; Data values are stored as base64 strings in JSON
+		if let raw     = try? Data(contentsOf: fileURL),
+		   let decoded = try? JSONDecoder().decode([String: String].self, from: raw) {
+			self.pairings = decoded.compactMapValues { Data(base64Encoded: $0) }
+		} else {
+			self.pairings = [:]
+		}
+		print("[FilePairingStore] init — loaded \(self.pairings.count) pairings from disk")
+	}
+
+	var isPaired: Bool {
+		let result = !pairings.isEmpty
+		print("[FilePairingStore] isPaired → \(result) (\(pairings.count) pairings)")
+		return result
+	}
+
+	func store(controllerIdentifier: String, publicKey: Data) async throws {
+		print("[FilePairingStore] store(controllerIdentifier: \(controllerIdentifier), publicKey: \(publicKey.count) bytes)")
+		pairings[controllerIdentifier] = publicKey
+		try persist()
+		onChange()
+	}
+
+	func publicKey(for controllerIdentifier: String) async throws -> Data? {
+		let result = pairings[controllerIdentifier]
+		print("[FilePairingStore] publicKey(for: \(controllerIdentifier)) → \(result == nil ? "nil" : "\(result!.count) bytes")")
+		return result
+	}
+
+	func remove(controllerIdentifier: String) async throws {
+		print("[FilePairingStore] remove(controllerIdentifier: \(controllerIdentifier))")
+		pairings.removeValue(forKey: controllerIdentifier)
+		try persist()
+		onChange()
+	}
+
+	func listPairings() async throws -> [(identifier: String, publicKey: Data)] {
+		let result = pairings.map { ($0.key, $0.value) }
+		print("[FilePairingStore] listPairings() → \(result.count) pairings")
+		return result
+	}
+
+	func removeAllPairings() async throws {
+		print("[FilePairingStore] removeAllPairings()")
+		pairings.removeAll()
+		try persist()
+		onChange()
+	}
+
+	private func persist() throws {
+		let encoded = Dictionary(uniqueKeysWithValues: pairings.map { ($0.key, $0.value.base64EncodedString()) })
+		let data    = try JSONEncoder().encode(encoded)
+		try data.write(to: fileURL, options: .atomic)
+	}
 }
+
 
 class AODStore: ObservableObject, @unchecked Sendable {
 	// MARK: - Singleton
 	static let _SingletonSharedInstance = AODStore()
-	class var shared : AODStore {
-		return _SingletonSharedInstance
-	}
+	class var shared : AODStore { return _SingletonSharedInstance }
 
 	// MARK: - Init
 	init() {
- 		let testListenPort = UserDefaults.standard.integer( forKey: "ListenPort" )
- 		if testListenPort > 0 {
-			// We use listenPort as our "is anything initialized yet", only reading other state if it is
-			enabled = UserDefaults.standard.bool( forKey: "Enabled" )
+		let isPreview = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
 
-			listenPort = testListenPort
+		if !isPreview {
+			// Bootstrap the swift-log system BEFORE setupHAP() creates any HAP loggers.
+			// This lets us see debug/trace messages from the HAP library in the console.
+			LoggingSystem.bootstrap { label in FullDebugLogHandler(label: label) }
+		}
 
-			reportToAddress = UserDefaults.standard.string( forKey: "ReportToAddress" ) ?? "192.168.1.231"
+		// Detect prior run via any known key (ListenPort key is from the old HTTP version)
+		let hasExistingSettings = UserDefaults.standard.object( forKey: "Enabled"   ) != nil
+		                       || UserDefaults.standard.object( forKey: "ListenPort" ) != nil
+		if hasExistingSettings {
+			if UserDefaults.standard.object( forKey: "Enabled"                    ) != nil { enabled                     = UserDefaults.standard.bool(    forKey: "Enabled"                    ) }
+			if UserDefaults.standard.object( forKey: "WaitBeforeReportingSleep"   ) != nil { waitBeforeReportingSleep    = UserDefaults.standard.bool(    forKey: "WaitBeforeReportingSleep"   ) }
+			if UserDefaults.standard.object( forKey: "SecondsBeforeReportingSleep") != nil { secondsBeforeReportingSleep = UserDefaults.standard.integer( forKey: "SecondsBeforeReportingSleep") }
+			if UserDefaults.standard.object( forKey: "RespondToSleepRequest"      ) != nil { respondToSleepRequest       = UserDefaults.standard.bool(    forKey: "RespondToSleepRequest"      ) }
+			if UserDefaults.standard.object( forKey: "RespondToWakeRequest"       ) != nil { respondToWakeRequest        = UserDefaults.standard.bool(    forKey: "RespondToWakeRequest"       ) }
+			if UserDefaults.standard.object( forKey: "OnlyActWhenPluggedIn"       ) != nil { onlyActWhenPluggedIn        = UserDefaults.standard.bool(    forKey: "OnlyActWhenPluggedIn"       ) }
+		}
 
-			reportToPort = UserDefaults.standard.integer( forKey: "ReportToPort" )
-			if( reportToPort < 1 ) {
-				reportToPort = 51931
-			}
-
-			reportAccessoryName         = UserDefaults.standard.string( forKey: "ReportAccessoryName" ) ?? "Macintosh"
-
-			waitBeforeReportingSleep    = UserDefaults.standard.bool(    forKey: "WaitBeforeReportingSleep"    )
-			secondsBeforeReportingSleep = UserDefaults.standard.integer( forKey: "SecondsBeforeReportingSleep" )
-
-			respondToSleepRequest       = UserDefaults.standard.bool(    forKey: "RespondToSleepRequest"       )
-			respondToWakeRequest        = UserDefaults.standard.bool(    forKey: "RespondToWakeRequest"        )
-
-			onlyActWhenPluggedIn        = UserDefaults.standard.bool(    forKey: "OnlyActWhenPluggedIn"        )
- 		}
+		if !isPreview {
+			setupHAP()
+		}
 	}
 
 	// MARK: - Settings
-	@Published var enabled         : Bool    = true {				// Enable toggle, which also starts/stops the HTTP server
+
+	@Published var enabled : Bool = true {
 		didSet {
 			UserDefaults.standard.set( enabled, forKey: "Enabled" )
-			if( enabled ) {
-				StartHTTPServer( restartIfRunning: true )
-			} else {
-				StopHTTPServer()
-			}
+			if enabled { startHAPServer() } else { stopHAPServer() }
 		}
 	}
 
-	@Published var listenPort      : Int	 = 8182 {				// Port to listen on
-		didSet {
-			UserDefaults.standard.set( listenPort, forKey: "ListenPort" )
-			if( enabled ) {
-				StartHTTPServer( restartIfRunning: true )
-			}
-		}
+	@Published var waitBeforeReportingSleep : Bool = false {
+		didSet { UserDefaults.standard.set( waitBeforeReportingSleep, forKey: "WaitBeforeReportingSleep" ) }
 	}
 
-	@Published var reportToAddress : String  = "192.168.1.231" {	// Address to report status changes to
-		didSet {
-			UserDefaults.standard.set( reportToAddress, forKey: "ReportToAddress" )
-		}
+	@Published var secondsBeforeReportingSleep : Int = 60 {
+		didSet { UserDefaults.standard.set( secondsBeforeReportingSleep, forKey: "SecondsBeforeReportingSleep" ) }
 	}
 
-	@Published var reportToPort    : Int	 = 51931 {				// Port to use at the above address
-		didSet {
-			UserDefaults.standard.set( reportToPort, forKey: "ReportToPort" )
-		}
+	@Published var respondToSleepRequest : Bool = true {
+		didSet { UserDefaults.standard.set( respondToSleepRequest, forKey: "RespondToSleepRequest" ) }
 	}
 
-	@Published var reportAccessoryName: String = "Macintosh" {		// Accessory name used as part of the URL
-		didSet {
-			UserDefaults.standard.set( reportAccessoryName, forKey: "ReportAccessoryName" )
-		}
+	@Published var respondToWakeRequest : Bool = true {
+		didSet { UserDefaults.standard.set( respondToWakeRequest, forKey: "RespondToWakeRequest" ) }
 	}
 
-	@Published var waitBeforeReportingSleep    : Bool = false {		// Toggle if we should wait before reporting display sleep
-		didSet {
-			UserDefaults.standard.set( waitBeforeReportingSleep, forKey: "WaitBeforeReportingSleep" )
-		}
+	@Published var onlyActWhenPluggedIn : Bool = true {
+		didSet { UserDefaults.standard.set( onlyActWhenPluggedIn, forKey: "OnlyActWhenPluggedIn" ) }
 	}
 
-	@Published var secondsBeforeReportingSleep : Int  = 60 {		// Number of seconds to wait before reporting that the display has slept
-		didSet {
-			UserDefaults.standard.set( secondsBeforeReportingSleep, forKey: "SecondsBeforeReportingSleep" )
-		}
-	}
-
-	@Published var respondToSleepRequest    : Bool = true {			// Toggle if we should sleep when requested
-		didSet {
-			UserDefaults.standard.set( respondToSleepRequest, forKey: "RespondToSleepRequest" )
-		}
-	}
-
-	@Published var respondToWakeRequest    : Bool = true {			// Toggle if we should wake when requested
-		didSet {
-			UserDefaults.standard.set( respondToWakeRequest, forKey: "RespondToWakeRequest" )
-		}
-	}
-
-	@Published var onlyActWhenPluggedIn    : Bool = true {			// Toggle if we should react to wake/sleep events when plugged in
-		didSet {
-			UserDefaults.standard.set( onlyActWhenPluggedIn, forKey: "OnlyActWhenPluggedIn" )
-		}
-	}
+	// MARK: - LaunchAgent
 
 	@Published var launchAgentIsLoaded : Bool = false
 	var quittingAfterAgentLoad : Bool = false
@@ -143,26 +185,19 @@ class AODStore: ObservableObject, @unchecked Sendable {
 	}
 
 	func toggleLaunchAgent() {
-		if launchAgentIsLoaded {
-			unloadAgent()
-		} else {
-			loadAgent()
-		}
+		if launchAgentIsLoaded { unloadAgent() } else { loadAgent() }
 	}
 
 	private func loadAgent() {
 		let executablePath = Bundle.main.executableURL!.path
-
 		let plist: [String: Any] = [
 			"Label":            AODStore.agentLabel,
 			"ProgramArguments": [executablePath],
 			"RunAtLoad":        true,
 			"KeepAlive":        true
 		]
-
 		let launchAgentsDir = FileManager.default.homeDirectoryForCurrentUser
 			.appendingPathComponent("Library/LaunchAgents")
-
 		do {
 			try FileManager.default.createDirectory(at: launchAgentsDir, withIntermediateDirectories: true)
 			let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
@@ -171,7 +206,6 @@ class AODStore: ObservableObject, @unchecked Sendable {
 			appendLog("Failed to write agent plist: \(error.localizedDescription)", isError: true)
 			return
 		}
-
 		let task = Process()
 		task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
 		task.arguments = ["load", agentPlistURL.path]
@@ -205,38 +239,269 @@ class AODStore: ObservableObject, @unchecked Sendable {
 		} catch {
 			appendLog("Failed to run launchctl unload: \(error.localizedDescription)", isError: true)
 		}
-
 		try? FileManager.default.removeItem(at: agentPlistURL)
 		launchAgentIsLoaded = false
 	}
 
+	// MARK: - HAP Accessory
+
+	@Published var hapSetupCode : String  = ""
+	@Published var hapSetupID   : String  = "ACMN"
+	@Published var hapIsPaired  : Bool    = false
+	@Published var statusString : String? = nil
+	@Published var recentLog    : [LogEntry] = []
+
+	// We own hapBridge directly so we can call registerWriteHandler / updateCharacteristic.
+	// AppleHAPService keeps its bridge private, but accepts a pre-created bridge in its
+	// second init — that lets us hold our own reference.
+	private var hapBridge       : HAPBridge?
+	private var hapService      : AppleHAPService?
+	private var hapPairingStore : FilePairingStore?
+	private var hapServerTask   : Task<Void, Never>?
+	private var hapAccessoryAID : UInt64?
+	private var hapOnIID        : UInt64?
+
+	// IID for the "On" characteristic.
+	// HAPBridge.addAccessory assigns IIDs sequentially: Accessory Information service=1,
+	// its 6 characteristics=2–7, switch service=8, On characteristic=9.
+	private static let switchOnIID: UInt64 = 9
+
+	var didAppFinishLaunching : Bool = false
+
+	private func setupHAP() {
+		// Stable setup code — generated once and stored across launches
+		let code: String
+		if let stored = UserDefaults.standard.string(forKey: "HAPSetupCode"),
+		   stored.range(of: #"^\d{3}-\d{2}-\d{3}$"#, options: .regularExpression) != nil {
+			code = stored
+		} else {
+			code = generateSetupCode()
+			UserDefaults.standard.set(code, forKey: "HAPSetupCode")
+		}
+		hapSetupCode = code
+
+		// Stable device ID (MAC-address format) — generated once per installation
+		let deviceID: String
+		if let stored = UserDefaults.standard.string(forKey: "HAPDeviceID"),
+		   stored.range(of: #"^([0-9A-F]{2}:){5}[0-9A-F]{2}$"#, options: .regularExpression) != nil {
+			deviceID = stored
+		} else {
+			deviceID = generateDeviceID()
+			UserDefaults.standard.set(deviceID, forKey: "HAPDeviceID")
+		}
+
+		// Stable setup ID — 4 alphanumeric chars used in QR codes and mDNS to identify this
+		// specific accessory. Must be unique per machine so iOS doesn't match the wrong service
+		// when multiple instances are on the same network.
+		let setupID: String
+		if let stored = UserDefaults.standard.string(forKey: "HAPSetupID"),
+		   stored.range(of: #"^[A-Z0-9]{4}$"#, options: .regularExpression) != nil {
+			setupID = stored
+		} else {
+			setupID = generateSetupID()
+			UserDefaults.standard.set(setupID, forKey: "HAPSetupID")
+		}
+		hapSetupID = setupID
+
+		// Persistent pairing storage
+		let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+		let storageDir = appSupport.appendingPathComponent("AutoOfficeDaemon")
+		try? FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
+		let pairingFileURL = storageDir.appendingPathComponent("pairings.json")
+
+		let pairingStore = FilePairingStore(
+			fileURL: pairingFileURL,
+			onChange: { [weak self] in
+				guard let self = self else { return }
+				Task { [weak self] in
+					guard let self = self, let store = self.hapPairingStore else { return }
+					let paired = await store.isPaired
+					DispatchQueue.main.async { self.hapIsPaired = paired }
+				}
+			}
+		)
+		hapPairingStore = pairingStore
+
+		// Read initial pairing state synchronously from the file (actor not yet needed)
+		if let raw     = try? Data(contentsOf: pairingFileURL),
+		   let decoded = try? JSONDecoder().decode([String: String].self, from: raw) {
+			hapIsPaired = !decoded.isEmpty
+		}
+
+		// Stable HAP identity (Ed25519 key pair) — must be persisted across launches.
+		// Without a stable identity the accessory signs M6 with a different key every run,
+		// causing iOS to reject the handshake with kUnknownErr (-6700).
+		let identity: HAPIdentity
+		if let stored = UserDefaults.standard.data(forKey: "HAPIdentityPrivateKey"),
+		   let restored = try? HAPIdentity(privateKeyData: stored) {
+			identity = restored
+		} else {
+			identity = HAPIdentity()
+			UserDefaults.standard.set(identity.privateKeyData, forKey: "HAPIdentityPrivateKey")
+		}
+
+		// Create the HAP bridge (AID=1) and hold it directly.
+		// We then pass it to AppleHAPService via the bridge-injection init so we retain
+		// a reference for registerWriteHandler and updateCharacteristic.
+		let machineName = Host.current().localizedName ?? "AutoOfficeDaemon"
+		let bridge = HAPBridge(
+			info: AccessoryInfo(
+				name:             machineName,
+				manufacturer:     "AutoOfficeDaemon",
+				model:            "Mac Display Controller",
+				serialNumber:     "AOD-001",
+				firmwareRevision: "2.0"
+			)
+		)
+		hapBridge = bridge
+
+		hapService = AppleHAPService(
+			bridge:       bridge,
+			setupCode:    code,
+			deviceID:     deviceID,
+			setupID:      setupID,
+			identity:     identity,
+			pairingStore: pairingStore
+		)
+	}
+
+	func startHAPServer() {
+		guard didAppFinishLaunching else { return }
+		guard ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1" else { return }
+		guard hapServerTask == nil else { return }
+
+		hapServerTask = Task { [weak self] in
+			await self?.configureAndStartHAPServer()
+		}
+	}
+
+	private func configureAndStartHAPServer() async {
+		guard let service = hapService, let bridge = hapBridge else { return }
+
+		do {
+			// Add the Display switch accessory (AID=2+).
+			// HAPService.`switch` uses HomeKit Switch service UUID 0x49 with a single
+			// boolean "On" characteristic — exactly what we need for display sleep/wake.
+			let switchService = HAPService.`switch`(startIID: AODStore.switchOnIID)
+			let aid = await service.addAccessory(
+				info: AccessoryInfo(
+					name:             Host.current().localizedName ?? "Display",
+					manufacturer:     "AutoOfficeDaemon",
+					model:            "Mac Display",
+					serialNumber:     "AOD-DISP-001",
+					firmwareRevision: "2.0"
+				),
+				services: [switchService]
+			)
+			hapAccessoryAID = aid
+			hapOnIID = AODStore.switchOnIID
+
+			// Register write handler — called when HomeKit turns the switch on or off.
+			// We call on our owned bridge reference because AppleHAPService.bridge is private.
+			await bridge.registerWriteHandler(aid: aid, iid: AODStore.switchOnIID) { [weak self] value in
+				guard let self = self else { return }
+				guard case .bool(let isOn) = value else { return }
+				// Dispatch to main thread — IOPMAssertionDeclareUserActivity and Process.run()
+				// behave most reliably when called from the main thread.
+				DispatchQueue.main.async { [weak self] in
+					guard let self = self else { return }
+					let canAct = !self.onlyActWhenPluggedIn || self.isPluggedIn
+					if isOn {
+						if self.respondToWakeRequest  && canAct { self.sleepDisplay(false) }
+					} else {
+						if self.respondToSleepRequest && canAct { self.sleepDisplay(true)  }
+					}
+				}
+			}
+
+			// Sync the initial switch state so iOS sees "on" when the display is awake.
+			await bridge.updateCharacteristic(aid: aid, iid: AODStore.switchOnIID, value: .bool(isAwake))
+
+			// Start the server — binds a TCP port and advertises via mDNS/Bonjour
+			try await service.start(port: 0)
+
+			appendLog("HomeKit accessory server started (setup code: \(hapSetupCode))")
+
+			// Sync pairing state after startup
+			if let store = hapPairingStore {
+				let paired = await store.isPaired
+				DispatchQueue.main.async { self.hapIsPaired = paired }
+			}
+
+		} catch {
+			DispatchQueue.main.async {
+				self.statusString = "HomeKit Error: \(error.localizedDescription)"
+			}
+			appendLog("HomeKit server failed to start: \(error.localizedDescription)", isError: true)
+		}
+	}
+
+	func stopHAPServer() {
+		hapServerTask?.cancel()
+		hapServerTask = nil
+		guard let service = hapService else { return }
+		Task { await service.stop() }
+	}
+
+	func resetHAPPairing() {
+		guard hapPairingStore != nil else { return }
+		Task {
+			try? await hapPairingStore?.removeAllPairings()
+			// Stop the old service and recreate with the same credentials but a fresh bridge.
+			// Recreating avoids duplicate accessories when configureAndStartHAPServer runs again,
+			// and ensures mDNS re-advertises with sf=1 (not paired).
+			await hapService?.stop()
+			hapServerTask?.cancel()
+			hapServerTask = nil
+			await MainActor.run { self.setupHAP() }
+			try? await Task.sleep(for: .milliseconds(500))
+			hapServerTask = Task { [weak self] in
+				await self?.configureAndStartHAPServer()
+			}
+			appendLog("HomeKit pairing reset — use setup code \(hapSetupCode) to re-pair")
+		}
+	}
+
+	// Wipes device ID, identity, setup code, and pairings, then restarts with all-new credentials.
+	// Use this when iOS has blacklisted our device after repeated failed pairing attempts.
+	func fullResetHAP() {
+		Task {
+			await hapService?.stop()
+			hapServerTask?.cancel()
+			hapServerTask = nil
+
+			// Delete all persistent HAP credentials
+			UserDefaults.standard.removeObject(forKey: "HAPSetupCode")
+			UserDefaults.standard.removeObject(forKey: "HAPDeviceID")
+			UserDefaults.standard.removeObject(forKey: "HAPSetupID")
+			UserDefaults.standard.removeObject(forKey: "HAPIdentityPrivateKey")
+
+			// Delete pairings file
+			let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+			let pairingFileURL = appSupport.appendingPathComponent("AutoOfficeDaemon/pairings.json")
+			try? FileManager.default.removeItem(at: pairingFileURL)
+
+			// Reinitialize on the main thread (setupHAP sets @Published vars)
+			await MainActor.run { self.setupHAP() }
+
+			try? await Task.sleep(for: .milliseconds(500))
+
+			hapServerTask = Task { [weak self] in
+				await self?.configureAndStartHAPServer()
+			}
+
+			appendLog("HomeKit fully reset — new setup code: \(hapSetupCode). Also reset iOS HomeKit state before pairing.")
+		}
+	}
+
 	// MARK: - Sleep/Wake Handling
-	var isAwake      : Bool = true
-	var isAwakeAsInt : Int { isAwake ? 1  : 0 }
 
-	// Sleep or wake the display.  "force" is mostly for the "Sleep Display Now" button; most clients respect
-	//  the enable state and leave it at false.
-	func sleepDisplay( _ goToSleep: Bool , force: Bool = false ) {
-		if !enabled && !force {
-			return
-		}
+	var isAwake : Bool   = true
+	var timer   : Timer? = nil
 
-		// Only do something if we're not already in that state
-		if isAwake == !goToSleep {
-			return;
-		}
-
-		/* This doesn't work on M1 machines, so we just call the command line tool pmset to do it for us.
-		 Feels hacky, but it is what it is.
-
-		 let reg    = IORegistryEntryFromPath(kIOMainPortDefault, "IOService:/IOResources/IODisplayWrangler")
-		 let entry  = "IORequestIdle" as CFString
-
-		 let result = IORegistryEntrySetCFProperty( reg, entry, goToSleep ? kCFBooleanTrue : kCFBooleanFalse );
-		 IOObjectRelease(reg);
-
-		 print( "sleep/wake result: \(result) (\(result == KERN_SUCCESS ? "success" : "error" ))" )
-		 */
+	func sleepDisplay(_ goToSleep: Bool, force: Bool = false) {
+		if !enabled && !force { return }
+		if isAwake == !goToSleep { return }
 
 		if goToSleep {
 			let task = Process()
@@ -245,10 +510,8 @@ class AODStore: ObservableObject, @unchecked Sendable {
 			task.terminationHandler = { t in
 				print("displaysleepnow: \(t.terminationStatus == 0 ? "success" : "error")")
 			}
-			task.launch()
+			try? task.run()
 		} else {
-			// Declare remote user activity, which resets the HID idle timer so the system
-			// grants the full configured display-sleep timeout before sleeping again.
 			var assertionID: IOPMAssertionID = 0
 			let result = IOPMAssertionDeclareUserActivity(
 				"AutoOfficeDaemon remote wake" as CFString,
@@ -257,340 +520,110 @@ class AODStore: ObservableObject, @unchecked Sendable {
 			)
 			print("wake result: \(result == kIOReturnSuccess ? "success" : "error")")
 		}
-
 	}
 
-    // Mark as asleep, then arm the timer to actually send the sleep event
-    public func sleepStateChanged( isNowAwake: Bool ) {
-        isAwake = isNowAwake
-
-        if isAwake {
-            // For awake, we send immediately and clear the sleep report timer
-            timer?.invalidate()				// Stop the timer
-            timer = nil;					// Clear it to empty
-			reportSleepState()
-
-        } else {
-            // Arm the timer
-            ArmReportTimer();
-        }
-    }
-
-	var timer : Timer? = nil				// Timer used to wait before sending a sleep "put" request
-
-	// Arm a timer, which we use to send a delayed sleep notification to the remote client
-	func ArmReportTimer() {
-		if timer != nil {
-            timer?.invalidate()            // Stop the timer
-            timer = nil;                   // Clear it to empty
+	public func sleepStateChanged(isNowAwake: Bool) {
+		isAwake = isNowAwake
+		if isNowAwake {
+			timer?.invalidate()
+			timer = nil
+			updateHAPSwitch(isOn: true)
+		} else {
+			armSleepTimer()
 		}
+	}
+
+	private func armSleepTimer() {
+		timer?.invalidate()
+		timer = nil
 
 		if !waitBeforeReportingSleep || secondsBeforeReportingSleep == 0 {
-			// No delay defined; fire the action now
-			reportSleepState()
-			return;
+			updateHAPSwitch(isOn: false)
+			return
 		}
 
-		// Delay defined; arm the timer
-		print( "Arming timer for \(secondsBeforeReportingSleep) seconds to notify remote to sleep" )
-		timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(secondsBeforeReportingSleep), repeats: false) { timer in
-			self.reportSleepState()
-        }
+		print("Arming timer for \(secondsBeforeReportingSleep) seconds before reporting sleep to HomeKit")
+		timer = Timer.scheduledTimer(
+			withTimeInterval: TimeInterval(secondsBeforeReportingSleep),
+			repeats: false
+		) { [weak self] _ in
+			guard let self = self, !self.isAwake else { return }
+			self.updateHAPSwitch(isOn: false)
+		}
 	}
 
-	// Report the sleep change to the client.  We format this to match the homebridge-http-webhooks status report:
-	//  https://www.npmjs.com/package/homebridge-http-webhooks
-	func reportSleepState() {
-		if !enabled {
-			return;
+	private func updateHAPSwitch(isOn: Bool) {
+		guard let bridge = hapBridge,
+			  let aid    = hapAccessoryAID,
+			  let iid    = hapOnIID else { return }
+		Task {
+			await bridge.updateCharacteristic(aid: aid, iid: iid, value: .bool(isOn))
 		}
-
-		let url  = URL( string: "http://\(reportToAddress):\(reportToPort)/?accessoryId=\(reportAccessoryName)&state=\(isAwake ? "true" : "false")")!
-		print( "Calling remote with URL:  \(url)")
-		let task = URLSession.shared.dataTask(with: url) { data, response, error in
-			DispatchQueue.main.async {
-				guard let httpResponse = response as? HTTPURLResponse,
-					(200...299).contains(httpResponse.statusCode) else {
-					// HTTP response error
-					if response != nil {
-						self.statusString = "Error: Invalid HTTPURLResponse from report: \(response!)"
-					} else {
-						self.statusString = "Error: Invalid HTTPURLResponse from report:  (no information available)"
-					}
-					self.appendLog(self.statusString!, isError: true)
-					print( self.statusString! )
-					return
-				}
-				self.statusString = nil
-			}
-		}
-		task.resume()
 	}
 
-	// Check to see if the device even has an internal battery.
-	// https://developer.apple.com/forums/thread/712711
+	// MARK: - HAP ID Generators
+
+	private func generateSetupCode() -> String {
+		let blacklisted: Set<String> = [
+			"000-00-000", "111-11-111", "222-22-222", "333-33-333",
+			"444-44-444", "555-55-555", "666-66-666", "777-77-777",
+			"888-88-888", "999-99-999", "123-45-678", "876-54-321"
+		]
+		var code: String
+		repeat {
+			// Use 100...999 for first/third segments so the 8-digit string never has a
+			// leading zero. A leading zero causes an SRP proof mismatch when iOS reconstructs
+			// the PIN from the QR code integer without zero-padding.
+			code = String(format: "%03d-%02d-%03d",
+				Int.random(in: 100...999), Int.random(in: 10...99), Int.random(in: 100...999))
+		} while blacklisted.contains(code)
+		return code
+	}
+
+	private func generateSetupID() -> String {
+		let chars = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+		var bytes = [UInt8](repeating: 0, count: 4)
+		_ = SecRandomCopyBytes(kSecRandomDefault, 4, &bytes)
+		return String(bytes.map { chars[Int($0) % chars.count] })
+	}
+
+	private func generateDeviceID() -> String {
+		// Locally-administered unicast MAC address (bit 1 set, bit 0 clear in first octet)
+		var bytes = [UInt8](repeating: 0, count: 6)
+		_ = SecRandomCopyBytes(kSecRandomDefault, 6, &bytes)
+		bytes[0] = (bytes[0] | 0x02) & 0xFE
+		return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
+	}
+
+	// MARK: - Battery Detection
+
 	var hasInternalBattery : Bool {
 		guard
 			let psi = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
 			let cf  = IOPSCopyPowerSourcesList(psi)?.takeRetainedValue()
 		else { return false }
-
 		let psl = cf as [CFTypeRef]
 		for ps in psl {
 			guard let cfd = IOPSGetPowerSourceDescription(psi, ps)?.takeUnretainedValue() else { return false }
-
 			let d = cfd as! [String: Any]
 			guard let psTypeStr = d[kIOPSTypeKey] as? String else { return false }
-
-			if psTypeStr == kIOPSInternalBatteryType {
-				return true
-			}
+			if psTypeStr == kIOPSInternalBatteryType { return true }
 		}
-
 		return false
 	}
 
-	// Check to see if the device has an internal battery and is plugged into it.  Devices without a battery will
-	// always return true.  We also assume we're plugged in if any error occurs.
+	// Devices without a battery always return true.  We also assume plugged in on any error.
 	var isPluggedIn : Bool {
-		if !hasInternalBattery {
-			return true
-		}
-
-		guard let type = IOPSGetProvidingPowerSourceType( nil )?.takeRetainedValue() else {
-			return true;
-		}
-
+		if !hasInternalBattery { return true }
+		guard let type = IOPSGetProvidingPowerSourceType(nil)?.takeRetainedValue() else { return true }
 		return (type as String) != kIOPMBatteryPowerKey
 	}
 
-	// MARK: - HTTP Server via Network.framework
-
-	var listener              : NWListener?							// The NWListener for our HTTP server
-	@Published var statusString : String?							// Used to report errors to the user; @Published so SwiftUI re-renders on change
-
-	var isServerRunning : Bool {
-		switch listener?.state {
-		case .ready, .waiting:
-			return true
-		default:
-			return false
-		}
-	}
-
-	@Published var isServerListening  : Bool = false				// Used to report to clients (mostly the app delegate) when the server is connected or not.
-	@Published var recentLog          : [LogEntry]      = []		// Log of recent errors; shown in the UI
-	@Published var lastInboundRequest : InboundRequest? = nil		// Most recent inbound HTTP request; used for the menu bar tooltip
-	private var pendingRestart        : Bool    = false				// Signals the .cancelled handler to start a new listener once the port is free
-
-	private let serverQueue = DispatchQueue(label: "com.AutoOfficeDaemon.HTTPServer", qos: .utility)
-
-	// Stop the HTTP server.  listener is nilled in the .cancelled callback rather than here to
-	// avoid an EADDRINUSE race where the new bind fires before the OS releases the port.
-	func StopHTTPServer() {
-		pendingRestart = false			// Explicit stop; don't restart on .cancelled
-		statusString = nil
-		stopHealthCheck()
-		restartTimer?.invalidate()
-		restartTimer = nil
-		listener?.cancel()				// Async; listener = nil deferred to .cancelled callback
-		isServerListening = false
-	}
-
-	// Periodically verify the server is still running; restart it if it has stopped unexpectedly.
-	// Must be called from the main thread (timer is scheduled on the main RunLoop).
-	func startHealthCheck() {
-		healthCheckTimer?.invalidate()
-		healthCheckTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
-			guard let self = self, self.enabled else { return }
-			if !self.isServerRunning {
-				self.isServerListening = false
-				if self.restartTimer == nil {
-					self.statusString = "HTTP Server stopped unexpectedly; restarting..."
-					self.appendLog("HTTP Server stopped unexpectedly; restarting...", isError: true)
-					self.StartHTTPServer(restartIfRunning: false)
-				}
-			}
-		}
-	}
-
-	func stopHealthCheck() {
-		healthCheckTimer?.invalidate()
-		healthCheckTimer = nil
-	}
-
-	private func appendLog(_ message: String, isError: Bool = false) {
+	func appendLog(_ message: String, isError: Bool = false) {
 		let entry = LogEntry(date: Date(), message: message, isError: isError)
 		DispatchQueue.main.async {
 			self.recentLog.insert(entry, at: 0)
-			if self.recentLog.count > 50 {
-				self.recentLog.removeLast()
-			}
-		}
-	}
-
-	var didAppFinishLaunching : Bool = false						// True once the app finishes launching (as set by the app delegate)
-	var restartTimer          : Timer?								// If we fail to start, we automatically try again in 10 seconds with this timer
-	var healthCheckTimer      : Timer?								// Periodically verifies the server is still running and restarts it if not
-
-	// NWListener.start() is async/callback-driven, so no background thread is needed here.
-	func StartHTTPServer( restartIfRunning: Bool ) {
-		if !didAppFinishLaunching { return }
-		if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
-
-		// If any listener still exists (even mid-cancellation), don't try to bind the same port yet.
-		// For a restart, signal .cancelled to call StartHTTPServer again once the port is released.
-		if listener != nil {
-			if restartIfRunning {
-				pendingRestart = true
-				stopHealthCheck()
-				isServerListening = false
-				listener?.cancel()			// .cancelled callback will call StartHTTPServer again
-			}
-			return
-		}
-
-		pendingRestart = false
-		restartTimer?.invalidate()
-		restartTimer = nil
-		statusString  = nil
-
-		do {
-			let params = NWParameters.tcp
-			params.allowLocalEndpointReuse = true
-			let portValue   = UInt16(min(max(listenPort, 1), 65535))
-			let port        = NWEndpoint.Port(rawValue: portValue)!
-			let newListener = try NWListener(using: params, on: port)
-			listener        = newListener
-
-			newListener.stateUpdateHandler = { [weak self, weak newListener] state in
-				DispatchQueue.main.async {
-					guard let self = self, let newListener = newListener else { return }
-					guard self.listener === newListener else { return }		// Ignore callbacks from replaced listeners
-					switch state {
-					case .ready:
-						self.statusString      = nil
-						self.isServerListening = true
-						self.startHealthCheck()
-					case .failed(let error):
-						newListener.cancel()
-						self.stopHealthCheck()
-						// Don't nil listener here; .cancelled will do it and schedule the retry
-						self.statusString      = "HTTP Server Error: \(error.localizedDescription)"
-						self.appendLog("HTTP Server Error: \(error.localizedDescription)", isError: true)
-						self.isServerListening = false
-					case .cancelled:
-						self.listener          = nil		// Port is now free
-						self.isServerListening = false
-						let shouldRestart = self.pendingRestart
-						self.pendingRestart = false
-						if shouldRestart {
-							// Immediate restart triggered by a settings change
-							self.StartHTTPServer(restartIfRunning: false)
-						} else if self.statusString != nil, self.enabled, self.restartTimer == nil {
-							// Retry after a failure; statusString was set in .failed
-							self.restartTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: false) { [weak self] _ in
-								guard let self = self, self.listener == nil else { return }
-								self.restartTimer = nil
-								self.StartHTTPServer(restartIfRunning: false)
-							}
-						}
-					default:
-						break
-					}
-				}
-			}
-
-			newListener.newConnectionHandler = { [weak self] connection in
-				self?.handleConnection(connection)
-			}
-
-			newListener.start(queue: serverQueue)
-
-		} catch {
-			statusString      = "HTTP Server Startup Error: \(error.localizedDescription)"
-			appendLog("HTTP Server Startup Error: \(error.localizedDescription)", isError: true)
-			isServerListening = false
-			if restartTimer == nil {
-				restartTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: false) { [weak self] _ in
-					guard let self = self, self.listener == nil else { return }
-					self.restartTimer = nil
-					self.StartHTTPServer(restartIfRunning: false)
-				}
-			}
-		}
-	}
-
-	// Handle an incoming HTTP connection: read the request, route by path, send a response.
-	private func handleConnection(_ connection: NWConnection) {
-		connection.start(queue: serverQueue)
-		connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, error in
-			if let error = error {
-				self?.appendLog("Inbound connection error: \(error.localizedDescription)", isError: true)
-				connection.cancel()
-				return
-			}
-			guard let self = self, let data = data, !data.isEmpty else {
-				connection.cancel()
-				return
-			}
-
-			let request   = String(data: data, encoding: .utf8) ?? ""
-			let firstLine = request.components(separatedBy: "\r\n").first ?? ""
-			let parts     = firstLine.components(separatedBy: " ")
-			let rawPath   = parts.count > 1 ? parts[1] : "/"
-			let path      = rawPath.components(separatedBy: "?").first ?? "/"
-
-			DispatchQueue.main.async {
-				self.lastInboundRequest = InboundRequest(path: path, date: Date())
-			}
-
-			var statusLine  = "200 OK"
-			var contentType = "application/json"
-			var body        : String
-
-			switch path {
-			case "/":
-				contentType = "text/html"
-				body        = "AutoOfficeDaemon now running."
-
-			case "/status":
-				print("status")
-				body = "{\"isAwake\":\(self.isAwakeAsInt)}"
-
-			case "/wake":
-				if !self.respondToWakeRequest {
-					print("wake; ignored per user setting")
-				} else if self.onlyActWhenPluggedIn && !self.isPluggedIn {
-					print("wake: ignored per user setting when not plugged in")
-				} else {
-					print("wake")
-					self.sleepDisplay(false)
-				}
-				body = "{\"isAwake\":\(self.isAwakeAsInt)}"
-
-			case "/sleep":
-				if !self.respondToSleepRequest {
-					print("sleep; ignored per user setting")
-				} else if self.onlyActWhenPluggedIn && !self.isPluggedIn {
-					print("sleep: ignored per user setting when not plugged in")
-				} else {
-					print("sleep")
-					self.sleepDisplay(true)
-				}
-				body = "{\"isAwake\":\(self.isAwakeAsInt)}"
-
-			default:
-				statusLine  = "404 Not Found"
-				contentType = "text/plain"
-				body        = "Not Found"
-			}
-
-			let bodyData     = Data(body.utf8)
-			let responseText = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(contentType)\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n\(body)"
-			connection.send(content: Data(responseText.utf8), completion: .contentProcessed { _ in
-				connection.cancel()
-			})
+			if self.recentLog.count > 50 { self.recentLog.removeLast() }
 		}
 	}
 }

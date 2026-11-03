@@ -62,3 +62,10 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# Reference copies of other HAP libraries, not used by the build
+/HAP/
+/bouke-hap/
+
+# Local state kept out of the Unison sync
+*.nosync
