@@ -409,7 +409,7 @@ class AODStore: ObservableObject, @unchecked Sendable {
 					if isOn {
 						if self.respondToWakeRequest  && canAct { self.sleepDisplay(false) }
 					} else {
-						if self.respondToSleepRequest && canAct { self.sleepDisplay(true)  }
+						if self.respondToSleepRequest && canAct { self.handleSleepRequest() }
 					}
 				}
 			}
@@ -455,8 +455,9 @@ class AODStore: ObservableObject, @unchecked Sendable {
 			hapServerTask = nil
 			await MainActor.run { self.setupHAP() }
 			try? await Task.sleep(for: .milliseconds(500))
-			hapServerTask = Task { [weak self] in
-				await self?.configureAndStartHAPServer()
+			// The outer task already holds self strongly (and AODStore is a singleton), so no weak capture here
+			hapServerTask = Task {
+				await self.configureAndStartHAPServer()
 			}
 			appendLog("HomeKit pairing reset — use setup code \(hapSetupCode) to re-pair")
 		}
@@ -486,8 +487,9 @@ class AODStore: ObservableObject, @unchecked Sendable {
 
 			try? await Task.sleep(for: .milliseconds(500))
 
-			hapServerTask = Task { [weak self] in
-				await self?.configureAndStartHAPServer()
+			// The outer task already holds self strongly (and AODStore is a singleton), so no weak capture here
+			hapServerTask = Task {
+				await self.configureAndStartHAPServer()
 			}
 
 			appendLog("HomeKit fully reset — new setup code: \(hapSetupCode). Also reset iOS HomeKit state before pairing.")
@@ -498,6 +500,46 @@ class AODStore: ObservableObject, @unchecked Sendable {
 
 	var isAwake : Bool   = true
 	var timer   : Timer? = nil
+
+	// One-shot: when set, the next HomeKit sleep request is skipped and this resets itself.
+	// Display sleep also clears it. Kept in memory only, so a relaunch always starts with it off.
+	@Published var ignoreNextSleepRequest : Bool = false
+
+	// After the skipped request, further sleep requests are skipped until this time too,
+	// since one automation can set off others that also send sleep requests. Each one skipped
+	// pushes it back, so the window ends once no request has arrived for its full length.
+	private var ignoreSleepRequestsUntil : ContinuousClock.Instant? = nil
+	private static let ignoreSleepRequestsWindow : Duration = .seconds(5)
+
+	// Called on the main thread for a HomeKit sleep request we'd otherwise act on.
+	private func handleSleepRequest() {
+		// Only use up the skip on a request that would actually sleep the display
+		guard enabled, isAwake else { return }
+
+		let now = ContinuousClock.now
+		if ignoreNextSleepRequest {
+			ignoreNextSleepRequest    = false
+			ignoreSleepRequestsUntil  = now + AODStore.ignoreSleepRequestsWindow
+			appendLog("Ignored HomeKit sleep request (ignore next sleep was on); ignoring more for \(AODStore.ignoreSleepRequestsWindow.components.seconds) seconds")
+		} else if let until = ignoreSleepRequestsUntil, now < until {
+			// Each skipped follow-on restarts the window, so a longer chain of automations is covered
+			ignoreSleepRequestsUntil = now + AODStore.ignoreSleepRequestsWindow
+			appendLog("Ignored follow-on HomeKit sleep request; ignoring more for another \(AODStore.ignoreSleepRequestsWindow.components.seconds) seconds")
+		} else {
+			ignoreSleepRequestsUntil = nil
+			sleepDisplay(true)
+			return
+		}
+		// HomeKit now shows the switch off; put it back on, since the display is still awake
+		updateHAPSwitch(isOn: true)
+	}
+
+	// Drops an armed skip and any ignore window, e.g. once the display has slept anyway.
+	private func clearIgnoreSleepRequests() {
+		if ignoreNextSleepRequest { appendLog("Ignore next sleep turned off because the display slept") }
+		ignoreNextSleepRequest   = false
+		ignoreSleepRequestsUntil = nil
+	}
 
 	func sleepDisplay(_ goToSleep: Bool, force: Bool = false) {
 		if !enabled && !force { return }
@@ -529,6 +571,7 @@ class AODStore: ObservableObject, @unchecked Sendable {
 			timer = nil
 			updateHAPSwitch(isOn: true)
 		} else {
+			clearIgnoreSleepRequests()
 			armSleepTimer()
 		}
 	}

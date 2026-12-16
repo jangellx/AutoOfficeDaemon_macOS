@@ -19,7 +19,7 @@ struct ContentView: View {
 			VStack {
 				ZStack {
 					Rectangle()
-						.foregroundColor( Color( red: 0.5, green: 0.65, blue: 0.7 ) )
+						.foregroundStyle( Color( red: 0.5, green: 0.65, blue: 0.7 ) )
 						.padding( .leading,  -20 )
 						.padding( .trailing, -20 )
 						.shadow( radius: 10 )
@@ -27,7 +27,7 @@ struct ContentView: View {
 						Spacer()
 						Text( "AutoOfficeDaemon" )
 							.font( .title )
-							.foregroundColor(.white)
+							.foregroundStyle(.white)
 							.shadow( radius: 10 )
 						Spacer()
 					}
@@ -86,7 +86,7 @@ struct ContentView: View {
 							.frame( width: 100, alignment: .trailing )
 						Text( aodStore.hapIsPaired ? "● Paired" : "● Not Paired" )
 							.font( .caption )
-							.foregroundColor( aodStore.hapIsPaired ? .green : .secondary )
+							.foregroundStyle( aodStore.hapIsPaired ? Color.green : .secondary )
 						Button( "Reset Pairing" ) {
 							showingResetPairingConfirmation = true
 						}
@@ -126,7 +126,7 @@ struct ContentView: View {
 								.frame( width: 104 )
 							Text( "Open Home app → Add Accessory → enter the code above" )
 								.font( .caption )
-								.foregroundColor( .secondary )
+								.foregroundStyle( .secondary )
 							Spacer()
 						}
 					}
@@ -173,7 +173,7 @@ struct ContentView: View {
 									.frame( width: 30 )
 								Text( aodStore.isPluggedIn ? "● Plugged in" : "● Not plugged in" )
 									.font( .caption )
-									.foregroundColor( aodStore.isPluggedIn ? .green : .secondary )
+									.foregroundStyle( aodStore.isPluggedIn ? Color.green : .secondary )
 							}
 						}
 					}
@@ -202,7 +202,7 @@ struct ContentView: View {
 						: "Loads the LaunchAgent and quits this instance. launchd takes over from here." )
 					Text( aodStore.launchAgentIsLoaded ? "● Loaded" : "● Not loaded" )
 						.font( .caption )
-						.foregroundColor( aodStore.launchAgentIsLoaded ? .green : .secondary )
+						.foregroundStyle( aodStore.launchAgentIsLoaded ? Color.green : .secondary )
 					Spacer()
 				}
 				.padding( .bottom, 6 )
@@ -210,15 +210,18 @@ struct ContentView: View {
 				Divider()
 					.padding( .horizontal, 40 )
 
-				HStack {
+				HStack( alignment: .top ) {
 					Spacer()
 
-					// Sleep Now
-					Button(action: {
-						aodStore.sleepDisplay( true, force: true )
-					}) {
-						Text( "Sleep Display Now" )
-							.frame( width: 150 )
+					// Sleep Now, with Ignore Next Sleep centered under it
+					VStack( spacing: 6 ) {
+						Button(action: {
+							aodStore.sleepDisplay( true, force: true )
+						}) {
+							Text( "Sleep Display Now" )
+								.frame( width: 150 )
+						}
+						IgnoreNextSleepButton( aodStore: aodStore )
 					}
 
 					Spacer()
@@ -247,19 +250,20 @@ struct ContentView: View {
 				if aodStore.recentLog.isEmpty {
 					Text( "No log entries yet" )
 						.font( .caption )
-						.foregroundColor( .secondary )
+						.foregroundStyle( .secondary )
 				} else {
 					ScrollView {
 						VStack( alignment: .leading, spacing: 3 ) {
 							ForEach( aodStore.recentLog ) { entry in
 								HStack( alignment: .top, spacing: 6 ) {
-									Text( entry.date, style: .time )
+									// Date as well as time, since the app can run for days at a time
+									Text( entry.date, format: .dateTime.month( .abbreviated ).day().hour().minute() )
 										.font( .caption.monospacedDigit() )
-										.foregroundColor( .secondary )
-										.frame( width: 65, alignment: .trailing )
+										.foregroundStyle( .secondary )
+										.frame( width: 110, alignment: .trailing )
 									Text( entry.message )
 										.font( .caption )
-										.foregroundColor( entry.isError ? .red : .primary )
+										.foregroundStyle( entry.isError ? Color.red : .primary )
 										.frame( maxWidth: .infinity, alignment: .leading )
 								}
 							}
@@ -279,14 +283,14 @@ struct ContentView: View {
 			VStack {
 				ZStack( alignment: .top ) {
 					Rectangle()
-						.foregroundColor( Color( red: 0.3, green: 0.5, blue: 0.6 ) )
+						.foregroundStyle( Color( red: 0.3, green: 0.5, blue: 0.6 ) )
 						.frame( height: 60 )
 						.shadow( radius: 10 )
 					HStack( alignment: .top ) {
 						Text( "Status" )
-							.foregroundColor( .white )
+							.foregroundStyle( .white )
 						Text( aodStore.statusString ?? "OK" )
-							.foregroundColor( .white )
+							.foregroundStyle( .white )
 							.lineLimit( 2 )
 						Spacer()
 					}
@@ -295,6 +299,27 @@ struct ContentView: View {
 				}
 			}
 			.padding( 0 )
+		}
+	}
+}
+
+
+// MARK: - Ignore Next Sleep
+
+// Arms (or cancels) a one-shot skip of the next HomeKit sleep request, with its status centered below.
+private struct IgnoreNextSleepButton: View {
+	@ObservedObject var aodStore: AODStore
+
+	var body: some View {
+		VStack( spacing: 2 ) {
+			Button( action: { aodStore.ignoreNextSleepRequest.toggle() } ) {
+				Text( aodStore.ignoreNextSleepRequest ? "Cancel Ignore" : "Ignore Next Sleep" )
+					.frame( width: 150 )
+			}
+			.help( "Skips the next sleep request from HomeKit, and any more in the few seconds after it, so this display stays awake. Turns itself off after that, or if the display sleeps." )
+			Text( aodStore.ignoreNextSleepRequest ? "● Next sleep will be ignored" : "● Off" )
+				.font( .caption )
+				.foregroundStyle( aodStore.ignoreNextSleepRequest ? Color.orange : .secondary )
 		}
 	}
 }
@@ -343,7 +368,7 @@ private struct SetupQRCodeSheet: View {
 				.font(.headline)
 			Text("Open the Home app, tap  +  → Add Accessory, then scan this code.")
 				.font(.caption)
-				.foregroundColor(.secondary)
+				.foregroundStyle(.secondary)
 				.multilineTextAlignment(.center)
 
 			if let image = qrImage {
@@ -363,7 +388,7 @@ private struct SetupQRCodeSheet: View {
 
 			Text("Or enter the code above manually in the Home app.")
 				.font(.caption)
-				.foregroundColor(.secondary)
+				.foregroundStyle(.secondary)
 
 			Button("Done") { dismiss() }
 				.keyboardShortcut(.defaultAction)
