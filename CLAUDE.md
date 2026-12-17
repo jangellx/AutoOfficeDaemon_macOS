@@ -21,6 +21,11 @@ Menu bar app that exposes this Mac's display as a HomeKit switch (via the bundle
 - Display sleep/wake notifications → store — `AppDelegate.sleepListener(_:)` → `AODStore.sleepStateChanged(isNowAwake:)`
 - Power source checks — `AODStore.hasInternalBattery`, `AODStore.isPluggedIn`, `AODStore.swift`
 
+### Shortcuts (App Intents)
+- Intents for Shortcuts and Stream Deck; each returns the resulting state. Type names are a saved-shortcut contract, so don't rename them (nor `IgnoreNextSleepState`'s raw values) — `ToggleIgnoreNextSleepIntent`, `SetIgnoreNextSleepIntent`, `GetIgnoreNextSleepIntent`, `SleepDisplayNowIntent`, `SetDaemonEnabledIntent`, On/Off result type `IgnoreNextSleepState` (AppEnum), `AutoOfficeDaemon/AODIntents.swift`
+- App Shortcuts (Siri/Spotlight phrases) — `AODShortcuts`, `AODIntents.swift`
+- Stream Deck key for Ignore Next Sleep (signed Shortcuts, key icons, setup and troubleshooting) — `StreamDeck/README.md`
+
 ### LaunchAgent
 - Write/load/unload the agent plist — `AODStore.toggleLaunchAgent()`, `unloadAgentIfNeeded()`, `AODStore.swift`
 
