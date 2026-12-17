@@ -24,6 +24,8 @@ Menu bar app that exposes this Mac's display as a HomeKit switch (via the bundle
 ### Shortcuts (App Intents)
 - Intents for Shortcuts and Stream Deck; each returns the resulting state. Type names are a saved-shortcut contract, so don't rename them (nor `IgnoreNextSleepState`'s raw values) — `ToggleIgnoreNextSleepIntent`, `SetIgnoreNextSleepIntent`, `GetIgnoreNextSleepIntent`, `SleepDisplayNowIntent`, `SetDaemonEnabledIntent`, On/Off result type `IgnoreNextSleepState` (AppEnum), `AutoOfficeDaemon/AODIntents.swift`
 - App Shortcuts (Siri/Spotlight phrases) — `AODShortcuts`, `AODIntents.swift`
+- State file for cheap polling (`~/Library/Application Support/AutoOfficeDaemon/IgnoreNextSleep.txt`, "On"/"Off") — `AODStore.writeIgnoreNextSleepStateFile(forceOff:)`, written from `ignoreNextSleepRequest`'s `didSet`, `AutoOfficeDaemon/AODStore+IgnoreSleepState.swift`
+- `autoofficedaemon://ignore-next-sleep/toggle|on|off` links — `AODStore.handleURL(_:)` in `AODStore+IgnoreSleepState.swift`, called from `AppDelegate.application(_:open:)`; scheme registered in `Info.plist` `CFBundleURLTypes`
 - Stream Deck key for Ignore Next Sleep (signed Shortcuts, key icons, setup and troubleshooting) — `StreamDeck/README.md`
 
 ### LaunchAgent

@@ -136,6 +136,7 @@ class AODStore: ObservableObject, @unchecked Sendable {
 
 		if !isPreview {
 			setupHAP()
+			writeIgnoreNextSleepStateFile()		// Starts Off each launch; clears a stale file
 		}
 	}
 
@@ -503,7 +504,9 @@ class AODStore: ObservableObject, @unchecked Sendable {
 
 	// One-shot: when set, the next HomeKit sleep request is skipped and this resets itself.
 	// Display sleep also clears it. Kept in memory only, so a relaunch always starts with it off.
-	@Published var ignoreNextSleepRequest : Bool = false
+	@Published var ignoreNextSleepRequest : Bool = false {
+		didSet { writeIgnoreNextSleepStateFile() }
+	}
 
 	// After the skipped request, further sleep requests are skipped until this time too,
 	// since one automation can set off others that also send sleep requests. Each one skipped

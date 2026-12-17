@@ -123,7 +123,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
 	func applicationWillTerminate(_ aNotification: Notification) {
 		aodStore.stopHAPServer()
+		aodStore.writeIgnoreNextSleepStateFile( forceOff: true )	// The flag isn't kept across launches
 		popover = nil
+	}
+
+	// autoofficedaemon:// links, e.g. from a Stream Deck key running `open -g autoofficedaemon://ignore-next-sleep/toggle`
+	func application(_ application: NSApplication, open urls: [URL]) {
+		for url in urls {
+			aodStore.handleURL( url )
+		}
 	}
 
 	// Handle display sleep/wake events and forward the new state to the store.

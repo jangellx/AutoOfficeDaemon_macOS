@@ -12,6 +12,7 @@
 		AA7EFF1C25B3492100F78037 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA7EFF1B25B3492100F78037 /* AppDelegate.swift */; };
 		AA7EFF1E25B3492100F78037 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA7EFF1D25B3492100F78037 /* ContentView.swift */; };
 		AAD1A7E12F0B000000ABCDEF /* AODIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD1A7E02F0B000000ABCDEF /* AODIntents.swift */; };
+		AAD1A7E32F0B000000ABCDEF /* AODStore+IgnoreSleepState.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD1A7E22F0B000000ABCDEF /* AODStore+IgnoreSleepState.swift */; };
 		AA7EFF2025B3492400F78037 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA7EFF1F25B3492400F78037 /* Assets.xcassets */; };
 		AA7EFF2325B3492400F78037 /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA7EFF2225B3492400F78037 /* Preview Assets.xcassets */; };
 		AA7EFF2625B3492400F78037 /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = AA7EFF2425B3492400F78037 /* Main.storyboard */; };
@@ -56,6 +57,7 @@
 		AA7EFF1B25B3492100F78037 /* AppDelegate.swift */ = {isa = PBXFileReference; indentWidth = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; tabWidth = 4; };
 		AA7EFF1D25B3492100F78037 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		AAD1A7E02F0B000000ABCDEF /* AODIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AODIntents.swift; sourceTree = "<group>"; };
+		AAD1A7E22F0B000000ABCDEF /* AODStore+IgnoreSleepState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AODStore+IgnoreSleepState.swift"; sourceTree = "<group>"; };
 		AA7EFF1F25B3492400F78037 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AA7EFF2225B3492400F78037 /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
 		AA7EFF2525B3492400F78037 /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
@@ -132,6 +134,7 @@
 				AA7EFF1B25B3492100F78037 /* AppDelegate.swift */,
 				AA7EFF1D25B3492100F78037 /* ContentView.swift */,
 				AAD1A7E02F0B000000ABCDEF /* AODIntents.swift */,
+				AAD1A7E22F0B000000ABCDEF /* AODStore+IgnoreSleepState.swift */,
 				AA7EFF5925B35D7200F78037 /* AODStore.swift */,
 				AA7EFF1F25B3492400F78037 /* Assets.xcassets */,
 				AA7EFF2425B3492400F78037 /* Main.storyboard */,
@@ -309,6 +312,7 @@
 			files = (
 				AA7EFF1E25B3492100F78037 /* ContentView.swift in Sources */,
 				AAD1A7E12F0B000000ABCDEF /* AODIntents.swift in Sources */,
+				AAD1A7E32F0B000000ABCDEF /* AODStore+IgnoreSleepState.swift in Sources */,
 				AA7EFF1C25B3492100F78037 /* AppDelegate.swift in Sources */,
 				AA7EFF5A25B35D7200F78037 /* AODStore.swift in Sources */,
 			);
